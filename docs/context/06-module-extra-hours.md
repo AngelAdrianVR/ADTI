@@ -16,6 +16,7 @@ A multi-level approval workflow for overtime (horas extra). When the payroll sys
 | `app/Services/ExtraHourPendingQuery.php` | **Single source of truth** of "pending for me": `pendingQuery`, `orphanQuery`, `summaryFor`, `summaryForPayroll`, `evaluateIncidence` |
 | `app/Console/Commands/AuditExtraHourStates.php` | Read-only inventory of inconsistent approval states (`extra-hours:audit-states`) |
 | `app/Console/Commands/ReconcileExtraHourStates.php` | Non-destructive repair, dry-run by default (`extra-hours:reconcile --apply`) |
+| `app/Console/Commands/RecalculateHolidayExtraTime.php` | Recalculates worked-holiday extra time with the full-span rule, dry-run by default (`payroll:recalculate-holiday-extra {payroll?} --apply --details`) |
 | `app/Http/Controllers/PayrollExtraHoursController.php` | UI for cost config, approval groups/levels, decide actions (JSON errors for AJAX) |
 | `app/Models/ExtraHourCost.php` | Cost configuration per payroll/day/user |
 | `app/Models/ExtraHourApprovalGroup.php` | Group of employees sharing an approval chain |
@@ -90,6 +91,8 @@ A multi-level approval workflow for overtime (horas extra). When the payroll sys
 - **Modal filter "Sólo días en mi turno"** (`ExtraTimeUnifiedView.vue`): visible switch next to the *"N días en tu turno para aprobar/rechazar"* label, **on by default** when there are actionable days. It narrows the list to the days the user can approve/reject right now (the same `can_act && !alreadyDecided` predicate used by the counters) and drops collaborators with nothing actionable; turning it off shows every collaborator/day in scope. The header counters stay canonical (they are not recomputed by the filter).
 - **Modal employee scope** (`ExtraTimeManagementModal.vue`): the client-side scope is the **union** of the approver's groups' employees + the authenticated user's `employees_in_charge` + the user themself (the backend already scopes the payload), so the modal never hides a collaborator the server did return.
 - **Forward-only workflow**: `initializeWorkflow()` never rewinds an in-flight record (it used to reset any `pending` record to level 1 on every punch recalculation). Rescuing orphans is explicit: `extra-hours:reconcile` or `ExtraHourApprovalService::reconcileOrphans()`.
+- **Worked holidays are paid in full**: when the day is a `Holiday`, the whole worked span minus `break_minutes` becomes extra time (`PayrollUser::computeExtraMinutes()`), and the rule wins over the weekend/normal-weekday rules. Already approved/rejected days are **not** exempt: `payroll:recalculate-holiday-extra --apply` recomputes them and, when the day is `approved`, rewrites `approved_extra_hours` / `approved_extra_minutes` to the new value (the decision history is preserved and each change is logged as `Festivo trabajado recalculado`). Stale `proposed_extra_*` values are cleared so the approver decides over the corrected amount. Dry-run is the default; the HTTP wrapper is `/holiday-extra-recalc` and requires `&confirm=SI` together with `apply=1`.
+- **Holiday cost rate**: a weekday holiday is costed with the **weekday** rate of `extra_hour_costs` (`range_type = 'weekday'`), because the cost lookup is by day of week. A dedicated `holiday` range type is separate, still-pending work.
 
 ---
 

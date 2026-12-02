@@ -102,6 +102,9 @@ const projectTooltip = (p) => {
         <div class="text-center py-1.5 text-[10px] uppercase font-bold tracking-wider border-b border-gray-100"
              :class="day.check_in ? 'bg-gray-50 text-gray-600' : 'bg-white text-gray-400'">
             {{ getDayName(day.date) }} <span class="text-gray-800">{{ formatDate(day.date) }}</span>
+            <el-tooltip v-if="day.is_holiday" :content="day.holiday_name || 'Día festivo'" placement="top">
+                <i class="fa-solid fa-star text-rose-500 text-[8px] ml-0.5"></i>
+            </el-tooltip>
         </div>
 
         <!-- Contenido Día -->
@@ -212,6 +215,12 @@ const projectTooltip = (p) => {
                     <div v-if="day.break_minutes" class="text-[8px] text-orange-600 mt-0.5 font-medium">
                         {{ day.break_minutes }} min
                     </div>
+                </div>
+
+                <!-- Festivo trabajado: todo el tiempo trabajado se paga como extra -->
+                <div v-if="day.is_holiday" class="mt-1 text-[9px] text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200 text-center leading-tight w-full font-semibold"
+                     :title="day.holiday_name || 'Día festivo'">
+                    <i class="fa-solid fa-star text-[8px] mr-1"></i>Festivo trabajado
                 </div>
 
                 <div v-if="day.late" class="text-[10px] text-red-500 bg-red-50 px-1.5 rounded border border-red-100 mt-1">Retardo: {{ day.late }}m</div>

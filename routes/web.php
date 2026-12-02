@@ -280,6 +280,34 @@ Route::middleware(['auth:sanctum', config('jetstream.auth_session'), 'verified']
         Artisan::call('extra-hours:reconcile', ['--apply' => $request->boolean('apply')]);
         return response(Artisan::output(), 200)->header('Content-Type', 'text/plain; charset=UTF-8');
     });
+
+    // Recalculo del tiempo extra de los dias festivos trabajados
+    // (festivo = todo el tiempo trabajado menos la comida). Sin ?apply=1 solo informa.
+    // Uso: /holiday-extra-recalc
+    //      /holiday-extra-recalc?payroll=53&details=1
+    //      /holiday-extra-recalc?payroll=53&apply=1&confirm=SI
+    Route::get('/holiday-extra-recalc', function (\Illuminate\Http\Request $request) use ($requireIncidencePermission) {
+        $requireIncidencePermission();
+
+        $apply = $request->boolean('apply');
+
+        if ($apply && $request->query('confirm') !== 'SI') {
+            abort(422, 'Confirmacion requerida: agrega &confirm=SI a la URL para aplicar los cambios.');
+        }
+
+        $params = [
+            '--apply' => $apply,
+            '--details' => $request->boolean('details'),
+        ];
+
+        if ($request->filled('payroll')) {
+            $params['payroll'] = (int) $request->query('payroll');
+        }
+
+        Artisan::call('payroll:recalculate-holiday-extra', $params);
+
+        return response(Artisan::output(), 200)->header('Content-Type', 'text/plain; charset=UTF-8');
+    });
 });
 
 // Backfill: migra las vinculaciones existentes (payroll_user.project_id) hacia la
