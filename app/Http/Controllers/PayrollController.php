@@ -190,14 +190,19 @@ class PayrollController extends Controller
             for ($date = $startDate->copy(); $date->lte($endDate); $date->addDay()) {
                 $dateString = $date->toDateString();
 
-                // Verificar festivo usando la colección optimizada
-                $isHoliday = $holidays->contains(fn($h) => $h->date->isSameDay($date));
+                // Verificar festivo usando la colección optimizada. Se resuelve el modelo
+                // completo para poder nombrar el festivo y marcarlo en días trabajados.
+                $holiday = $holidays->first(fn($h) => $h->date->isSameDay($date));
+                $isHoliday = (bool) $holiday;
                 $dayOfWeek = $date->dayOfWeek;
 
                 $payrollUser = $attendancesMap->get($dateString);
 
                 if ($payrollUser) {
-                    // Si existe registro real, usarlo
+                    // Si existe registro real, usarlo. Se marca el festivo SIN tocar la
+                    // incidencia guardada (atributo sólo para la respuesta JSON).
+                    $payrollUser->is_holiday = $isHoliday;
+                    $payrollUser->holiday_name = $holiday?->name;
                     $incidences[] = $payrollUser;
                 } else {
                     // Crear objeto "dummy" para días sin registro (misma lógica que getProcessedAttendances)
@@ -218,6 +223,11 @@ class PayrollController extends Controller
                             }
                         }
                     }
+
+                    // Marcar el festivo también en el día sin registro
+                    $dummy->is_holiday = $isHoliday;
+                    $dummy->holiday_name = $holiday?->name;
+
                     $incidences[] = $dummy;
                 }
             }

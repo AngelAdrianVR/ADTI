@@ -113,13 +113,19 @@ const getDaysRecord = (userItem) => {
             extraAmount = costPerHour * totalHours;
         }
 
+        // Texto de incidencia del día. Un día festivo trabajado no tiene incidencia
+        // real (el registro conserva 'Día normal'), así que se etiqueta explícitamente.
+        const baseIncidence = incidence?.incidence && incidence.incidence !== 'Día normal' ? incidence.incidence : '';
+        const workedOnHoliday = incidence?.is_holiday && (incidence?.check_in || incidence?.check_out);
+        const incidenceText = baseIncidence || (workedOnHoliday ? 'Festivo trabajado' : '');
+
         days.push({
             dateObj: currentDate,
             dateKey: dateStr, // Clave única para el toggle de comentarios
             label: formatShortDate(currentDate),
             checkIn: incidence?.check_in?.substring(0, 5) || '-',
             checkOut: incidence?.check_out?.substring(0, 5) || '-',
-            incidenceText: incidence?.incidence && incidence.incidence !== 'Día normal' ? incidence.incidence : '',
+            incidenceText: incidenceText,
             extraTime: hasExtraTime ? `${incidence.approved_extra_hours || 0}h ${incidence.approved_extra_minutes || 0}m` : '',
             extraAmount: hasExtraTime && extraAmount > 0 ? `$${extraAmount.toFixed(2)}` : '',
             isAbsent: incidence?.incidence === 'Falta injustificada',

@@ -91,8 +91,15 @@ Known shifts:
 ### Late Calculation (`calculateLate()`)
 Compares `check_in` against shift start. If check-in is after start, sets `late` to the difference in minutes. If no check-in, late = 0.
 
-### Extra Time Calculation (`calculateExtraTime()`)
-Compares `check_out` against shift end. If check-out is after end, computes `extra_hours` and `extra_minutes`. **Also triggers `ExtraHourApprovalService::initializeWorkflow()`** to set the `extra_hour_status` and `current_approval_level_id` if extra time is detected.
+### Extra Time Calculation (`computeExtraMinutes()` / `calculateExtraTime()`)
+`computeExtraMinutes(): ?int` is the **single source of truth** of the extra-time rule and writes nothing (returns `null` when `check_in`/`check_out` cannot be parsed, so the record is left untouched). `calculateExtraTime()` is only the orchestrator: it persists `extra_hours`/`extra_minutes` from that result and then triggers `ExtraHourApprovalService::initializeWorkflow()`.
+
+Rules, in priority order:
+1. **Worked holiday (`Holiday` row for that date)** → the *whole* worked span counts as extra time, minus `break_minutes`: `max(0, check_out - check_in - break_minutes)`. This rule wins over the weekend rule (a holiday that falls on Saturday uses the holiday rule).
+2. **Weekend and not a holiday** → the whole worked span counts as extra time (break is **not** subtracted, to avoid changing already-paid periods).
+3. **Normal weekday** → only the time before the shift start and after the shift end (`getShiftBoundaries()`).
+
+Night shifts are supported: when `check_out < check_in` the checkout is moved to the next day. `isHolidayDay()` resolves the holiday with a per-date static cache (capped at 500 entries) so the mass recalculation command does not run one query per record.
 
 ### Attendance Processing (`Payroll::getProcessedAttendances()`)
 For a given user within a payroll period:
@@ -101,11 +108,14 @@ For a given user within a payroll period:
 3. For each day: determines if it's a rest day (weekend, holiday), vacation day, or work day.
 4. Computes whether the user was absent, late, or present.
 5. Accepts pre-loaded attendances and holidays collections to avoid N+1 queries.
+6. Sets the **non-persisted** attributes `is_holiday` (bool) and `holiday_name` (string|null) on **both** real and dummy records — exactly like the existing `comment` / `cost_per_hour` enrichment. The stored `incidence` column is **never** modified: a worked holiday keeps `'Día normal'` in the DB and is identified in the UI by `is_holiday + check_in/check_out` ("Festivo trabajado"). Days without a record still get the `'Día festivo'` dummy.
+
+`PayrollController::receiptsByRange()` applies the same enrichment in its own 14-day loop (receipts that span two catorcenas).
 
 ### Break/Pause Tracking
 - `break_start` / `break_end` / `break_minutes` on `payroll_user`
 - Processed via `processBreakUpdate()` in `PayrollUserController` and `endBreak()` in `PayrollUser`
-- Break minutes are subtracted from total work time for accurate extra hour calculation
+- Break minutes are subtracted **only** from worked-holiday extra time (`computeExtraMinutes()`); they do not change weekend or normal-weekday extra time
 - **⚠️ MySQL TIME column**: `break_start` is stored as MySQL `TIME` type which returns `HH:MM:SS`. 
   The code normalizes to `HH:MM` via `substr($time, 0, 5)` before parsing with Carbon `createFromFormat('H:i', ...)`.
   This fixes the "Trailing data" error that caused `break_minutes` to always be `0`.
