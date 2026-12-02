@@ -67,6 +67,8 @@ const getEndPeriod = (start) => {
 // --- Lógica de Negocio (Helpers) ---
 
 const getDaysToPay = (payrollUser) => {
+    // Los días festivos (trabajados o no) cuentan como día pagado: no están en la
+    // lista de incidencias no pagadas, así que nunca se descuentan.
     const unpaidIncidences = [
         'Falta injustificada', 
         'Permiso sin goce', 
@@ -112,6 +114,11 @@ const hasExtraTime = (inc) => {
     return inc.approved_at && (inc.approved_extra_hours > 0 || inc.approved_extra_minutes > 0);
 };
 
+// Día festivo: el backend marca `is_holiday` en el registro del día (exista o no
+// checada). Si además hay horas, es un festivo TRABAJADO y se lista siempre.
+const isHolidayDay = (inc) => !!inc?.is_holiday;
+const isHolidayWorked = (inc) => isHolidayDay(inc) && !!(inc.check_in || inc.check_out);
+
 // --- ORDENAMIENTO CRONOLÓGICO (Agrupado por Día) ---
 const groupedByDate = computed(() => {
     if (!props.payroll || !props.payroll.start_date) return [];
@@ -137,13 +144,16 @@ const groupedByDate = computed(() => {
                 const isRealIncidence = hasRealIncidence(incidence);
                 const isExtraTime = hasExtraTime(incidence);
                 const isComment = incidence.comment && incidence.comment.comments;
+                const holidayWorked = isHolidayWorked(incidence);
 
-                // Solo agregamos al usuario en este día si tiene una incidencia, tiempo extra u observación
-                if (isRealIncidence || isExtraTime || isComment) {
+                // Solo agregamos al usuario en este día si tiene una incidencia, tiempo extra,
+                // trabajó en día festivo (para mostrar el badge) u observación
+                if (isRealIncidence || isExtraTime || isComment || holidayWorked) {
                     usersOnThisDate.push({
                         fullUserItem: userItem, // Para calcular consolidados (Días a pagar y Total TE)
                         user: userItem.user,
-                        incidence: incidence
+                        incidence: incidence,
+                        isHolidayWorked: holidayWorked
                     });
                 }
             }
@@ -275,10 +285,14 @@ onMounted(() => {
 
                                 <!-- Incidencia (Específica del Día) -->
                                 <td class="px-3 py-3 align-top">
+                                    <div v-if="record.isHolidayWorked" class="text-[10px] px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-100 inline-block mb-1" title="Día festivo trabajado: todo el tiempo trabajado se paga como tiempo extra">
+                                        <i class="fa-solid fa-star mr-1 text-[8px]"></i><span class="font-bold">Festivo trabajado</span>
+                                        <span v-if="record.incidence.holiday_name" class="font-normal"> · {{ record.incidence.holiday_name }}</span>
+                                    </div>
                                     <div v-if="hasRealIncidence(record.incidence)" class="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-100 inline-block">
                                         <span class="font-bold">{{ record.incidence.incidence }}</span>
                                     </div>
-                                    <span v-else class="text-gray-300 italic">-</span>
+                                    <span v-else-if="!record.isHolidayWorked" class="text-gray-300 italic">-</span>
                                 </td>
 
                                 <!-- Tiempo Extra (Específico del Día) -->

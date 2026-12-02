@@ -93,10 +93,12 @@ class Payroll extends Model
             $current_date = $this->start_date->copy()->addDays($i);
             $dateString = $current_date->toDateString();
 
-            // Verificar festivo usando la colección optimizada
-            $is_holiday = $holidays 
-                ? $holidays->contains(fn($h) => $h->date->isSameDay($current_date))
-                : Holiday::whereDate('date', $current_date)->exists();
+            // Verificar festivo usando la colección optimizada. Se resuelve el modelo
+            // completo (no sólo el booleano) para poder nombrar el festivo en la UI.
+            $holiday = $holidays
+                ? $holidays->first(fn($h) => $h->date->isSameDay($current_date))
+                : Holiday::whereDate('date', $current_date)->first();
+            $is_holiday = (bool) $holiday;
 
             $day_of_week = $current_date->dayOfWeek;
 
@@ -104,7 +106,11 @@ class Payroll extends Model
             $payroll_user = $attendancesMap->get($dateString);
 
             if ($payroll_user) {
-                // Si existe registro, usarlo
+                // Si existe registro, usarlo. Se marca el festivo SIN modificar la
+                // incidencia guardada (el atributo viaja sólo en la respuesta JSON,
+                // igual que el patrón ya usado para `comment` y `cost`).
+                $payroll_user->is_holiday = $is_holiday;
+                $payroll_user->holiday_name = $holiday?->name;
                 $processed[] = $payroll_user;
             } else {
                 // Crear objeto "dummy" para días sin registro
@@ -135,6 +141,11 @@ class Payroll extends Model
                         }
                     }
                 }
+
+                // Marcar el festivo también en el día sin registro
+                $payroll_user->is_holiday = $is_holiday;
+                $payroll_user->holiday_name = $holiday?->name;
+
                 $processed[] = $payroll_user;
             }
         }

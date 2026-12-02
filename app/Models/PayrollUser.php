@@ -139,59 +139,126 @@ class PayrollUser extends Pivot
         };
     }
 
+    /**
+     * ¿La fecha de este registro es un día festivo registrado?
+     *
+     * Se cachea por fecha porque el recálculo masivo (comando / endpoint) llama a
+     * este método una vez por registro y no queremos una consulta por día repetido.
+     */
+    public function isHolidayDay(): bool
+    {
+        if (!$this->date) {
+            return false;
+        }
+
+        $dateString = Carbon::parse($this->date)->toDateString();
+
+        // Cota de memoria para procesos largos (comando / queue)
+        static $cache = [];
+        if (count($cache) > 500) {
+            $cache = [];
+        }
+
+        if (!array_key_exists($dateString, $cache)) {
+            $cache[$dateString] = Holiday::whereDate('date', $dateString)->exists();
+        }
+
+        return $cache[$dateString];
+    }
+
+    /**
+     * Minutos extra que corresponden a este registro SIN escribir nada.
+     *
+     * Reglas:
+     *  1. DÍA FESTIVO trabajado: TODO el tiempo trabajado (menos la comida/pausa)
+     *     se paga como tiempo extra, sin importar el día de la semana.
+     *  2. Fin de semana: todo el tiempo trabajado es extra (sin restar comida).
+     *  3. Día normal: sólo lo trabajado antes de la entrada o después de la salida
+     *     del turno configurado.
+     *
+     * Devuelve null si el formato de hora es inválido (no se debe tocar el registro).
+     */
+    public function computeExtraMinutes(): ?int
+    {
+        if (!$this->check_in || !$this->check_out) {
+            return 0;
+        }
+
+        try {
+            $check_in = Carbon::createFromFormat('H:i', trim($this->check_in));
+            $check_out = Carbon::createFromFormat('H:i', trim($this->check_out));
+        } catch (\Carbon\Exceptions\InvalidFormatException $e) {
+            logger()->error('Error al calcular tiempo extra. Formato de hora inválido en check_in o check_out', [
+                'check_in' => $this->check_in,
+                'check_out' => $this->check_out,
+            ]);
+            return null;
+        }
+
+        // --- LÓGICA NOCTURNA: Si la salida es numéricamente menor a la entrada, cruzó la medianoche
+        if ($check_out->lessThan($check_in)) {
+            $check_out->addDay();
+        }
+
+        $worked_minutes = (int) round($check_in->diffInMinutes($check_out));
+
+        // 1. DÍA FESTIVO TRABAJADO: todo el tiempo trabajado menos la comida.
+        //    Tiene prioridad sobre la regla de fin de semana.
+        if ($this->isHolidayDay()) {
+            $break_minutes = (int) ($this->break_minutes ?? 0);
+
+            return max(0, $worked_minutes - $break_minutes);
+        }
+
+        // 2. Fin de semana: todo el tiempo trabajado es extra
+        if (Carbon::parse($this->date)->isWeekend()) {
+            return $worked_minutes;
+        }
+
+        // 3. Día normal: sólo lo que cae fuera del turno
+        [$start_of_shift, $end_of_shift] = $this->getShiftBoundaries();
+
+        $total_extra_minutes = 0;
+
+        // 3.1 Si llega ANTES de su hora de entrada oficial
+        if ($check_in->lessThan($start_of_shift)) {
+            $total_extra_minutes += (int) round($check_in->diffInMinutes($start_of_shift));
+        }
+
+        // 3.2 Si se va DESPUÉS de su hora de salida oficial
+        if ($check_out->greaterThan($end_of_shift)) {
+            $total_extra_minutes += (int) round($end_of_shift->diffInMinutes($check_out));
+        }
+
+        return $total_extra_minutes;
+    }
+
     public function calculateExtraTime()
     {
         // Verifica si check_in y check_out están definidos
-        if ($this->check_in && $this->check_out) {
-            try {
-                $check_in = Carbon::createFromFormat('H:i', trim($this->check_in));
-                $check_out = Carbon::createFromFormat('H:i', trim($this->check_out));
-            } catch (\Carbon\Exceptions\InvalidFormatException $e) {
-                logger()->error('Error al calcular tiempo extra. Formato de hora inválido en check_in o check_out', [
-                    'check_in' => $this->check_in,
-                    'check_out' => $this->check_out,
-                ]);
-                return;
-            }
-
-            // --- LÓGICA NOCTURNA: Si la salida es numéricamente menor a la entrada, cruzó la medianoche
-            if ($check_out->lessThan($check_in)) {
-                $check_out->addDay();
-            }
-
-            $total_extra_minutes = 0;
-
-            // Obtener límites del turno usando el nuevo método unificado
-            [$start_of_shift, $end_of_shift] = $this->getShiftBoundaries();
-
-            // Si es fin de semana, todo el tiempo trabajado es extra
-            if (Carbon::parse($this->date)->isWeekend()) {
-                $total_extra_minutes = $check_in->diffInMinutes($check_out);
-            } else {
-                // 1. Calcula el tiempo extra si llega ANTES de su hora de entrada oficial
-                if ($check_in->lessThan($start_of_shift)) {
-                    $total_extra_minutes += $check_in->diffInMinutes($start_of_shift);
-                }
-
-                // 2. Calcula el tiempo extra trabajado DESPUÉS de su hora de salida oficial
-                if ($check_out->greaterThan($end_of_shift)) {
-                    $total_extra_minutes += $end_of_shift->diffInMinutes($check_out);
-                }
-            }
-
-            // Convertir el total de minutos extra acumulados a horas y minutos
-            $extra_hours = intdiv($total_extra_minutes, 60);
-            $extra_minutes = $total_extra_minutes % 60;
-
-            // Actualiza los campos de horas y minutos extra
-            $this->update([
-                'extra_hours' => $extra_hours,
-                'extra_minutes' => $extra_minutes,
-            ]);
-
-            // Inicializar/reiniciar el flujo de aprobación
-            app(\App\Services\ExtraHourApprovalService::class)->initializeWorkflow($this);
+        if (!$this->check_in || !$this->check_out) {
+            return;
         }
+
+        $total_extra_minutes = $this->computeExtraMinutes();
+
+        // Formato de hora inválido: no se toca el registro
+        if ($total_extra_minutes === null) {
+            return;
+        }
+
+        // Convertir el total de minutos extra acumulados a horas y minutos
+        $extra_hours = intdiv($total_extra_minutes, 60);
+        $extra_minutes = $total_extra_minutes % 60;
+
+        // Actualiza los campos de horas y minutos extra
+        $this->update([
+            'extra_hours' => $extra_hours,
+            'extra_minutes' => $extra_minutes,
+        ]);
+
+        // Inicializar/reiniciar el flujo de aprobación
+        app(\App\Services\ExtraHourApprovalService::class)->initializeWorkflow($this);
     }
 
     public function calculateLate()
